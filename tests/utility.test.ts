@@ -249,7 +249,7 @@ describe("Utility Tests", () => {
 });
 
 describe("AuthUtils.verifyHashedTokenBase", () => {
-    test("memoizes a verified token and still rejects wrong ones", async () => {
+    test("memoizes a verified token, still rejects wrong ones and forgets it after clearVerifiedTokenCache()", async () => {
         const base = AuthUtils.createBaseToken();
         const hash = await AuthUtils.hashTokenBase(base);
         const verify = spyOn(Bun.password, "verify");
@@ -261,6 +261,11 @@ describe("AuthUtils.verifyHashedTokenBase", () => {
 
             expect(await AuthUtils.verifyHashedTokenBase(AuthUtils.createBaseToken(), hash)).toBe(false);
             expect(await AuthUtils.verifyHashedTokenBase(base, await AuthUtils.hashTokenBase(AuthUtils.createBaseToken()))).toBe(false);
+            expect(verify).toHaveBeenCalledTimes(3);
+
+            AuthUtils.clearVerifiedTokenCache();
+            expect(await AuthUtils.verifyHashedTokenBase(base, hash)).toBe(true);
+            expect(verify).toHaveBeenCalledTimes(4);
         } finally {
             verify.mockRestore();
         }

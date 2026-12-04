@@ -82,6 +82,11 @@ export class AuthUtils {
         return true;
     }
 
+    /** Forget every memoized verification (the next request per token runs argon2id again). */
+    static clearVerifiedTokenCache() {
+        AuthUtils.verifiedTokenBases.clear();
+    }
+
 }
 
 export class SessionHandler {
