@@ -13,7 +13,7 @@ speaking IMAP and SMTP so your inbox stays yours.
 
 [![Bun](https://img.shields.io/badge/Bun-1.x-000000?logo=bun&logoColor=white)](https://bun.sh)
 [![Hono](https://img.shields.io/badge/Hono-4.x-E36002?logo=hono&logoColor=white)](https://hono.dev)
-[![TypeScript](https://img.shields.io/badge/TypeScript-6.x-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+[![TypeScript](https://img.shields.io/badge/TypeScript-7.x-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![Drizzle](https://img.shields.io/badge/Drizzle-ORM-C5F74F?logo=drizzle&logoColor=black)](https://orm.drizzle.team)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-00bcff)](./LICENSE)
 
@@ -43,7 +43,7 @@ speaking IMAP and SMTP so your inbox stays yours.
 |-------|--------|
 | Runtime | **Bun 1.x** |
 | Framework | **Hono 4.x** |
-| Language | **TypeScript 6.x** |
+| Language | **TypeScript 7.x** |
 | ORM | **Drizzle ORM** + Drizzle Kit |
 | Validation | **Zod 4.x** + `@hono/standard-validator` |
 | API Docs | `hono-openapi` + `@scalar/hono-api-reference` |

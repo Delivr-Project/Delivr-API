@@ -4,7 +4,7 @@
 
 - **Runtime**: Bun 1.x
 - **Framework**: Hono 4.x
-- **Language**: TypeScript 6.x
+- **Language**: TypeScript 7.x
 - **ORM**: Drizzle ORM 0.45.x with Drizzle Kit 0.31.x
 - **Validation**: Zod 4.x + `@hono/standard-validator`
 - **OpenAPI**: `hono-openapi` + `@scalar/hono-api-reference`
