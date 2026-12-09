@@ -30,7 +30,7 @@ speaking IMAP and SMTP so your inbox stays yours.
 - 📎 **Privacy-first attachments** — content is **never stored or cached** server-side. Attachments are re-fetched from IMAP, parsed in-memory, and streamed out with `Cache-Control: no-store`.
 - ⚡ **Bulk mail actions** — move, copy, delete, and flag many messages in one request.
 - 🖼️ **BIMI brand logos** — resolves sender brand logos from DNS for use as profile pictures; only record metadata is read, the logo is never fetched or stored.
-- 🔐 **JWT auth + API keys** — token-based sessions plus scoped API keys for programmatic access.
+- 🔐 **Sessions + API keys** — opaque bearer tokens checked against the database on every request (no JWT), with API keys for programmatic access.
 - 🔒 **ECC crypto** — mail-backend credentials protected with elliptic-curve encryption and signing.
 - 📖 **First-class OpenAPI** — every route is documented via `hono-openapi` and browsable through an embedded [Scalar](https://scalar.com) reference.
 - 🗄️ **Zero-setup database** — SQLite out of the box, with no separate database server to run. PostgreSQL and MySQL schemas exist and runtime support is planned ([#10](https://github.com/Delivr-Project/Delivr-API/issues/10)).
