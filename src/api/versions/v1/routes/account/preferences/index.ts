@@ -271,6 +271,54 @@ router.put('/split-view-hover-actions',
 
 );
 
+router.get('/empty-folder-button',
+
+    APIRouteSpec.authenticated({
+        summary: "Get empty-folder button preference",
+        description: "Retrieve the folder kinds in which the authenticated user sees the \"Empty Folder\" button.",
+        tags: [DOCS_TAGS.ACCOUNT_PREFERENCES],
+
+        responses: APIResponseSpec.describeBasic(
+            APIResponseSpec.success("Empty-folder button preference retrieved successfully", AccountPreferencesModel.EmptyFolderButton.Response),
+        )
+    }),
+
+    async (c) => {
+        const authContext = AuthHandler.AuthContext.getAsSession(c);
+
+        const preference = await UserPreferencesHandler.getEmptyFolderButton(authContext.user_id);
+
+        return APIResponse.success(c, "Empty-folder button preference retrieved successfully", preference);
+    }
+
+);
+
+router.put('/empty-folder-button',
+
+    APIRouteSpec.authenticated({
+        summary: "Update empty-folder button preference",
+        description: "Set the folder kinds in which the authenticated user sees the \"Empty Folder\" button.",
+        tags: [DOCS_TAGS.ACCOUNT_PREFERENCES],
+
+        responses: APIResponseSpec.describeWithWrongInputs(
+            APIResponseSpec.successNoData("Empty-folder button preference updated successfully"),
+        )
+    }),
+
+    validator("json", AccountPreferencesModel.EmptyFolderButton.Body),
+
+    async (c) => {
+        const authContext = AuthHandler.AuthContext.getAsSession(c);
+
+        const body = c.req.valid("json");
+
+        await UserPreferencesHandler.setEmptyFolderButton(authContext.user_id, body);
+
+        return APIResponse.successNoData(c, "Empty-folder button preference updated successfully");
+    }
+
+);
+
 router.get('/onboarding',
 
     APIRouteSpec.authenticated({
