@@ -1,8 +1,10 @@
 import { eq } from "drizzle-orm";
 import { DB } from "../../db";
 import type { DrizzleDB } from "../../db/utils";
-import { randomBytes as crypto_randomBytes, createHash as crypto_createHash, timingSafeEqual as crypto_timingSafeEqual } from 'node:crypto';
+import { randomBytes as crypto_randomBytes, timingSafeEqual as crypto_timingSafeEqual } from 'node:crypto';
 import type { Context } from "hono";
+import { Uint } from "low-level";
+import { LCrypt } from "../../utils/crypto/lcrypt";
 import type { UserAccountSettings } from "./shared-models/accountData";
 
 export class AuthUtils {
@@ -49,42 +51,40 @@ export class AuthUtils {
         }
     }
 
+    /**
+     * SHA3-256 (hex) of a token base, as `createSession` / `createApiKey` store it in `hashed_token`.
+     * A fast hash is enough only because the base is 32 random bytes; passwords and other secrets a
+     * person picks, or short codes, need `Bun.password` instead.
+     */
+    static digestTokenBase(tokenBase: string) {
+        return LCrypt.sha256(Uint.from(tokenBase, "utf8")).toHex();
+    }
+
+    /**
+     * @deprecated Use `digestTokenBase`. Still returns an argon2id hash (`Bun.password.hash`), as
+     * before; `verifyHashedTokenBase` accepts it and the handlers convert such a row on first use.
+     */
     static hashTokenBase(tokenBase: string) {
         return Bun.password.hash(tokenBase);
     }
 
-    /** stored hash → sha256 of the secret that matched it */
-    protected static readonly verifiedTokenBases = new Map<string, Buffer>();
-    protected static readonly VERIFIED_TOKEN_BASES_MAX = 10_000;
-
-    /** Memoized: argon2id costs ~70 ms and 64 MB per call, and every request needs it. */
-    static async verifyHashedTokenBase(tokenBase: string, hashedToken: string) {
-        const cache = AuthUtils.verifiedTokenBases;
-        const digest = crypto_createHash('sha256').update(tokenBase).digest();
-
-        const known = cache.get(hashedToken);
-        if (known && crypto_timingSafeEqual(known, digest)) {
-            // refresh recency
-            cache.delete(hashedToken);
-            cache.set(hashedToken, known);
-            return true;
-        }
-
-        if (!(await Bun.password.verify(tokenBase, hashedToken))) {
-            return false;
-        }
-
-        cache.set(hashedToken, digest);
-        if (cache.size > AuthUtils.VERIFIED_TOKEN_BASES_MAX) {
-            const oldest = cache.keys().next().value;
-            if (oldest !== undefined) cache.delete(oldest);
-        }
-        return true;
+    /**
+     * Whether `hashedToken` is a legacy `Bun.password` hash (argon2id, `$argon2id$…`), as
+     * `hashTokenBase` and versions before the SHA3-256 switch stored. The handlers rewrite such a
+     * row to `digestTokenBase` the first time its token is used.
+     */
+    static isLegacyTokenHash(hashedToken: string) {
+        return hashedToken.startsWith("$");
     }
 
-    /** Forget every memoized verification (the next request per token runs argon2id again). */
-    static clearVerifiedTokenCache() {
-        AuthUtils.verifiedTokenBases.clear();
+    /** Whether `tokenBase` matches the stored `hashed_token` (SHA3-256, or a legacy hash). */
+    static async verifyHashedTokenBase(tokenBase: string, hashedToken: string) {
+        if (AuthUtils.isLegacyTokenHash(hashedToken)) {
+            return await Bun.password.verify(tokenBase, hashedToken);
+        }
+        const presented = LCrypt.sha256(Uint.from(tokenBase, "utf8")).getRaw();
+        const stored = Buffer.from(hashedToken, "hex");
+        return stored.length === presented.length && crypto_timingSafeEqual(stored, presented);
     }
 
 }
@@ -106,7 +106,7 @@ export class SessionHandler {
 
         const result = await tx.insert(DB.Tables.sessions).values({
             id: tokenID,
-            hashed_token: await AuthUtils.hashTokenBase(tokenBase),
+            hashed_token: AuthUtils.digestTokenBase(tokenBase),
             user_id: userID,
             user_role: await AuthUtils.getUserRole(userID, tx) || "user",
             expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).getTime() // 7 days from now
@@ -136,6 +136,15 @@ export class SessionHandler {
 
         if (!(await AuthUtils.verifyHashedTokenBase(tokenParts.base, session.hashed_token))) {
             return null;
+        }
+
+        if (AuthUtils.isLegacyTokenHash(session.hashed_token)) {
+            session.hashed_token = AuthUtils.digestTokenBase(tokenParts.base);
+            await tx.update(DB.Tables.sessions).set({
+                hashed_token: session.hashed_token
+            }).where(
+                eq(DB.Tables.sessions.id, session.id)
+            );
         }
 
         return session;
@@ -192,7 +201,7 @@ export class APIKeyHandler {
 
         const result = await tx.insert(DB.Tables.apiKeys).values({
             id: tokenID,
-            hashed_token: await AuthUtils.hashTokenBase(tokenBase),
+            hashed_token: AuthUtils.digestTokenBase(tokenBase),
             user_id: userID,
             user_role: await AuthUtils.getUserRole(userID, tx) || "user",
             description: description,
@@ -225,6 +234,15 @@ export class APIKeyHandler {
 
         if (!(await AuthUtils.verifyHashedTokenBase(tokenParts.base, key.hashed_token))) {
             return null;
+        }
+
+        if (AuthUtils.isLegacyTokenHash(key.hashed_token)) {
+            key.hashed_token = AuthUtils.digestTokenBase(tokenParts.base);
+            await tx.update(DB.Tables.apiKeys).set({
+                hashed_token: key.hashed_token
+            }).where(
+                eq(DB.Tables.apiKeys.id, key.id)
+            );
         }
 
         return key;
