@@ -5,6 +5,7 @@ import { Logger } from "../../utils/logger";
 import { z } from "zod";
 
 const RemoteContentDecision = z.enum(["allow", "block"]);
+const EmptyFolderButtonFolder = z.enum(["inbox", "drafts", "sent", "spam", "trash", "archive", "other"]);
 
 export namespace UserPreferences {
 
@@ -33,6 +34,11 @@ export namespace UserPreferences {
             // Whether mail rows in the split view show archive / delete / read
             // quick actions on hover. Opt-in, so default off.
             enabled: z.boolean().default(false),
+        }),
+        "empty-folder-button": z.object({
+            // Folder kinds that show the "Empty Folder" button. "other" covers
+            // every folder without a special use. Default: Spam and Trash.
+            folders: z.array(EmptyFolderButtonFolder).default(["spam", "trash"]),
         }),
         "onboarding": z.object({
             // Whether the user has completed the one-time, platform-wide welcome
@@ -180,6 +186,14 @@ export class UserPreferencesHandler {
 
     static async setSplitViewHoverActions(userID: number, data: z.infer<(typeof UserPreferences.schemas)["split-view-hover-actions"]>) {
         await this.set(userID, "split-view-hover-actions", data);
+    }
+
+    static async getEmptyFolderButton(userID: number) {
+        return this.get(userID, "empty-folder-button");
+    }
+
+    static async setEmptyFolderButton(userID: number, data: z.infer<(typeof UserPreferences.schemas)["empty-folder-button"]>) {
+        await this.set(userID, "empty-folder-button", data);
     }
 
     static async getOnboarding(userID: number) {

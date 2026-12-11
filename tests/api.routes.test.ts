@@ -772,6 +772,80 @@ describe("Account Preferences Routes", async () => {
         await makeAPIRequest("/v1/account/preferences/split-view-hover-actions", {}, 401);
     });
 
+    test("GET /v1/account/preferences/empty-folder-button defaults to Spam and Trash with no stored row", async () => {
+
+        const emptyFolderUser = await seedUser("user", { username: "emptyfolderuser" }, "EmptyP@ss1");
+        const emptyFolderSession = await seedSession(emptyFolderUser.id).then(s => s.token);
+
+        const data = await makeAPIRequest("/v1/account/preferences/empty-folder-button", {
+            authToken: emptyFolderSession,
+            expectedBodySchema: AccountPreferencesModel.EmptyFolderButton.Response
+        });
+
+        expect(data.folders).toEqual(["spam", "trash"]);
+
+        // Default is computed, not persisted.
+        const dbresult = DB.instance().select().from(DB.Tables.userPreferences).where(
+            eq(DB.Tables.userPreferences.user_id, emptyFolderUser.id)
+        ).all();
+        expect(dbresult.length).toBe(0);
+
+        SessionHandler.inValidateAllSessionsForUser(emptyFolderUser.id);
+        DB.instance().delete(DB.Tables.users).where(eq(DB.Tables.users.id, emptyFolderUser.id)).run();
+    });
+
+    test("PUT /v1/account/preferences/empty-folder-button persists the chosen folders and reads them back", async () => {
+
+        await makeAPIRequest("/v1/account/preferences/empty-folder-button", {
+            method: "PUT",
+            authToken: session_token,
+            body: { folders: ["inbox", "trash", "other"] }
+        });
+
+        const data = await makeAPIRequest("/v1/account/preferences/empty-folder-button", {
+            authToken: session_token,
+            expectedBodySchema: AccountPreferencesModel.EmptyFolderButton.Response
+        });
+
+        expect(data.folders).toEqual(["inbox", "trash", "other"]);
+
+        const dbresult = DB.instance().select().from(DB.Tables.userPreferences).where(
+            and(
+                eq(DB.Tables.userPreferences.user_id, preferencesTestUser.id),
+                eq(DB.Tables.userPreferences.key, "empty-folder-button")
+            )
+        ).all();
+        expect(dbresult.length).toBe(1);
+    });
+
+    test("PUT /v1/account/preferences/empty-folder-button accepts an empty list", async () => {
+
+        await makeAPIRequest("/v1/account/preferences/empty-folder-button", {
+            method: "PUT",
+            authToken: session_token,
+            body: { folders: [] }
+        });
+
+        const data = await makeAPIRequest("/v1/account/preferences/empty-folder-button", {
+            authToken: session_token,
+            expectedBodySchema: AccountPreferencesModel.EmptyFolderButton.Response
+        });
+
+        expect(data.folders).toEqual([]);
+    });
+
+    test("PUT /v1/account/preferences/empty-folder-button rejects an unknown folder kind", async () => {
+        await makeAPIRequest("/v1/account/preferences/empty-folder-button", {
+            method: "PUT",
+            authToken: session_token,
+            body: { folders: ["spam", "newsletters"] }
+        }, 400);
+    });
+
+    test("GET /v1/account/preferences/empty-folder-button without auth fails", async () => {
+        await makeAPIRequest("/v1/account/preferences/empty-folder-button", {}, 401);
+    });
+
     test("GET /v1/account/preferences returns every preference with defaults when nothing is saved yet", async () => {
 
         const allPrefsUser = await seedUser("user", { username: "allprefsdefaultuser" }, "AllP@ss1");
@@ -789,6 +863,7 @@ describe("Account Preferences Routes", async () => {
             "folder-nesting": { nestUnderInbox: true },
             "folder-dnd": { enabled: false },
             "split-view-hover-actions": { enabled: false },
+            "empty-folder-button": { folders: ["spam", "trash"] },
             "onboarding": { completed: false },
         });
 
