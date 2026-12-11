@@ -22,33 +22,32 @@
     },
     "devDependencies": {
         "@cleverjs/cli": "^2.4.0",
-        "@hey-api/openapi-ts": "0.95.0",
-        "@types/bun": "^1.4.4",
+        "@hey-api/openapi-ts": "^0.99.0",
+        "@types/bun": "^1.4.5",
         "@types/elliptic": "^6.4.18",
-        "@types/jsdom": "^28.0.3",
-        "@types/nodemailer": "^8.0.2",
+        "@types/jsdom": "^30.0.0",
         "big.js": "^7.0.1",
         "drizzle-kit": "^0.31.11",
-        "imap-handler": "^0.1.12"
+        "imap-handler": "^1.4.0"
     },
     "peerDependencies": {
-        "typescript": "^6.0.2"
+        "typescript": "^7.0.2"
     },
     "dependencies": {
         "@cleverjs/utils": "^1.2.5",
-        "@hono/standard-validator": "^0.2.3",
-        "@libsql/client": "^0.17.4",
-        "@scalar/hono-api-reference": "^0.10.20",
-        "cron": "^4.4.0",
+        "@hono/standard-validator": "^0.4.1",
+        "@libsql/client": "^0.18.0",
+        "@scalar/hono-api-reference": "^0.12.29",
+        "cron": "^4.4.2",
         "drizzle-orm": "^0.45.4",
         "drizzle-zod": "^0.8.3",
         "elliptic": "^6.6.1",
-        "hono": "^4.13.19",
+        "hono": "^4.13.23",
         "hono-openapi": "^1.6.0",
-        "imapflow": "^1.7.8",
+        "imapflow": "^2.12.2",
         "low-level": "^1.2.5",
-        "nodemailer": "^8.0.11",
-        "postal-mime": "^2.7.6",
+        "nodemailer": "^10.6.3",
+        "postal-mime": "^4.2.1",
         "zod": "^4.6.7"
     }
 }

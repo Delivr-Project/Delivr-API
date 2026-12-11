@@ -21,7 +21,6 @@ const openAPIConfig: Partial<GenerateSpecOptions> = {
                 bearerAuth: {
                     type: "http",
                     scheme: "bearer",
-                    bearerFormat: "JWT",
                     description: "Enter your bearer token in the format **Bearer &lt;token&gt;**",
                 }
             },

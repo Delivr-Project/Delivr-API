@@ -1,6 +1,5 @@
 import PostalMime, { type Header, type HeaderLine, type Attachment, type Address as AddressObject } from 'postal-mime';
 import type { MessageStructureObject } from 'imapflow';
-import type { Stream } from 'nodemailer/lib/xoauth2';
 import type { MailRessource } from './ressources/mail';
 
 export class MailParser {
@@ -333,8 +332,10 @@ export class MailParser {
         const walk = (node: MessageStructureObject) => {
             const disposition = node.disposition || undefined;
 
+            // postal-mime keeps a base64 or quoted-printable message/rfc822 part whole, as one attachment
             const isContainer = node.type.startsWith('multipart/')
-                || (node.type === 'message/rfc822' && inlineRfc822 && (disposition ?? 'inline') === 'inline');
+                || (node.type === 'message/rfc822' && inlineRfc822 && (disposition ?? 'inline') === 'inline'
+                    && node.encoding !== 'base64' && node.encoding !== 'quoted-printable');
             if (isContainer) {
                 for (const child of node.childNodes ?? []) walk(child);
                 return;
