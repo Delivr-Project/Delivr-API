@@ -70,22 +70,27 @@ router.get('/',
 
             // Get all mailboxes to count and filter
             const allMailboxes = await imap.getMailboxes();
-            const mailboxesToSearch = allMailboxes.filter(mb => {
-                if (mb.specialUse && excludeSpecialUse.includes(mb.specialUse)) return false;
-                return true;
-            });
+
+            // Mailboxes the search is restricted to (the web client's `in:` filter).
+            // As in the advanced search, they are searched as given, even Trash or Spam.
+            const targetMailboxes = parseMailboxList(query.mailboxes);
+
+            const mailboxesToSearch = targetMailboxes?.length
+                ? allMailboxes.filter(mb => targetMailboxes.includes(mb.path))
+                : allMailboxes.filter(mb => !(mb.specialUse && excludeSpecialUse.includes(mb.specialUse)));
 
             const searchOptions: IMAPAccount.CrossFolderSearchOptions = {
                 query: {
                     text: query.q
                 },
+                mailboxes: targetMailboxes,
                 order: query.order,
                 limit: query.limit,
                 offset: query.offset
             };
 
             // If we need to exclude folders, use the excludeMailboxes option
-            if (excludeSpecialUse.length > 0) {
+            if (!targetMailboxes?.length && excludeSpecialUse.length > 0) {
                 const excludePaths = allMailboxes
                     .filter(mb => mb.specialUse && excludeSpecialUse.includes(mb.specialUse))
                     .map(mb => mb.path);
