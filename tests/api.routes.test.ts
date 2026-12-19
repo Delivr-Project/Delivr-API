@@ -846,6 +846,64 @@ describe("Account Preferences Routes", async () => {
         await makeAPIRequest("/v1/account/preferences/empty-folder-button", {}, 401);
     });
 
+    test("GET /v1/account/preferences/search-scope defaults to the current folder with no stored row", async () => {
+
+        const searchScopeUser = await seedUser("user", { username: "searchscopeuser" }, "ScopeP@ss1");
+        const searchScopeSession = await seedSession(searchScopeUser.id).then(s => s.token);
+
+        const data = await makeAPIRequest("/v1/account/preferences/search-scope", {
+            authToken: searchScopeSession,
+            expectedBodySchema: AccountPreferencesModel.SearchScope.Response
+        });
+
+        expect(data.defaultToCurrentFolder).toBe(true);
+
+        // Default is computed, not persisted.
+        const dbresult = DB.instance().select().from(DB.Tables.userPreferences).where(
+            eq(DB.Tables.userPreferences.user_id, searchScopeUser.id)
+        ).all();
+        expect(dbresult.length).toBe(0);
+
+        SessionHandler.inValidateAllSessionsForUser(searchScopeUser.id);
+        DB.instance().delete(DB.Tables.users).where(eq(DB.Tables.users.id, searchScopeUser.id)).run();
+    });
+
+    test("PUT /v1/account/preferences/search-scope persists the setting and reads it back", async () => {
+
+        await makeAPIRequest("/v1/account/preferences/search-scope", {
+            method: "PUT",
+            authToken: session_token,
+            body: { defaultToCurrentFolder: false }
+        });
+
+        const data = await makeAPIRequest("/v1/account/preferences/search-scope", {
+            authToken: session_token,
+            expectedBodySchema: AccountPreferencesModel.SearchScope.Response
+        });
+
+        expect(data.defaultToCurrentFolder).toBe(false);
+
+        const dbresult = DB.instance().select().from(DB.Tables.userPreferences).where(
+            and(
+                eq(DB.Tables.userPreferences.user_id, preferencesTestUser.id),
+                eq(DB.Tables.userPreferences.key, "search-scope")
+            )
+        ).all();
+        expect(dbresult.length).toBe(1);
+    });
+
+    test("PUT /v1/account/preferences/search-scope rejects a non-boolean value", async () => {
+        await makeAPIRequest("/v1/account/preferences/search-scope", {
+            method: "PUT",
+            authToken: session_token,
+            body: { defaultToCurrentFolder: "no" }
+        }, 400);
+    });
+
+    test("GET /v1/account/preferences/search-scope without auth fails", async () => {
+        await makeAPIRequest("/v1/account/preferences/search-scope", {}, 401);
+    });
+
     test("GET /v1/account/preferences returns every preference with defaults when nothing is saved yet", async () => {
 
         const allPrefsUser = await seedUser("user", { username: "allprefsdefaultuser" }, "AllP@ss1");
@@ -864,6 +922,7 @@ describe("Account Preferences Routes", async () => {
             "folder-dnd": { enabled: false },
             "split-view-hover-actions": { enabled: false },
             "empty-folder-button": { folders: ["spam", "trash"] },
+            "search-scope": { defaultToCurrentFolder: true },
             "onboarding": { completed: false },
         });
 
