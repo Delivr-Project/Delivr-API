@@ -6,8 +6,9 @@ import { ObjectEncryption } from "../src/utils/crypto/objectCrypt";
 import { LCrypt } from "../src/utils/crypto/lcrypt";
 import { MailAccountEncryption } from "../src/utils/crypto/mailCrypt";
 import { ConfigHandler } from "../src/utils/config";
-import type { MailRessource } from "../src/utils/mails/ressources/mail";
+import { MailRessource } from "../src/utils/mails/ressources/mail";
 import { MailParser } from "../src/utils/mails/parser";
+import { PGP_MESSAGE, pgpMimeSource } from "./helpers/pgp";
 
 describe("Utility Tests", () => {
 
@@ -233,6 +234,49 @@ describe("Utility Tests", () => {
         expect(MailParser.parsePriority([header("Importance", "Low")])).toBe("low");
         expect(MailParser.parsePriority([header("X-MSMail-Priority", "High")])).toBe("high");
         expect(MailParser.parsePriority([])).toBe("normal");
+    });
+
+    test("PGP-encrypted mails are recognised", async () => {
+        const isEncrypted = async (source: string) => (await MailParser.parseMail(1, source, {})).encrypted;
+        const withText = (text: string) => `Content-Type: text/plain\r\n\r\n${text}`;
+
+        expect(await isEncrypted(pgpMimeSource())).toBe(true);
+        // rewritten by a mail server that doesn't know the type
+        expect(await isEncrypted(pgpMimeSource({
+            contentType: "multipart/mixed",
+            firstPart: "Content-Type: text/plain\n\n"
+        }))).toBe(true);
+        expect(await isEncrypted(withText(PGP_MESSAGE))).toBe(true);
+        expect(await isEncrypted(withText(`Hi,\r\n\r\n${PGP_MESSAGE.replaceAll("\n", "\r\n")}`))).toBe(true);
+
+        expect(await isEncrypted(withText("Hello"))).toBe(false);
+        expect(await isEncrypted(withText(PGP_MESSAGE.replace(/^/gm, "> ")))).toBe(false);
+        expect(await isEncrypted(withText("It starts with -----BEGIN PGP MESSAGE-----"))).toBe(false);
+        expect(await isEncrypted(withText("-----BEGIN PGP SIGNED MESSAGE-----\r\nHash: SHA512\r\n\r\nHello"))).toBe(false);
+        expect(await isEncrypted(withText("-----BEGIN PGP PUBLIC KEY BLOCK-----"))).toBe(false);
+
+        // only partly loaded: the parts are known from the structure alone
+        const partial = await MailParser.parseMail(1, withText(""), {});
+        expect(new MailRessource(partial).encrypted).toBe(false);
+        expect(new MailRessource({
+            ...partial,
+            attachments: [{ id: 0, contentType: "application/pgp-encrypted", size: 12 }]
+        }).encrypted).toBe(true);
+    });
+
+    test("The message of a PGP/MIME mail is read back unchanged", async () => {
+        const readBack = async (source: string) => (await MailParser.getPgpMessage(source))?.replaceAll("\r\n", "\n").trim();
+
+        expect(await readBack(pgpMimeSource())).toBe(PGP_MESSAGE.trim());
+        expect(await readBack(pgpMimeSource({
+            contentType: "multipart/mixed",
+            firstPart: "Content-Type: application/pdf\n\nnot the message"
+        }))).toBe(PGP_MESSAGE.trim());
+
+        await expect(MailParser.getPgpMessage(Buffer.from(pgpMimeSource({ message: "\xc1\xff\xfe binary" }), "latin1"))).rejects.toThrow();
+
+        // an armored message in the text is ordinary text to the API
+        expect(await MailParser.getPgpMessage(`Content-Type: text/plain\r\n\r\n${PGP_MESSAGE}`)).toBeNull();
     });
 
     test("SMTP size rejections are recognised", () => {

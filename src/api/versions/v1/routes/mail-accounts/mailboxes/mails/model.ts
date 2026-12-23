@@ -77,6 +77,10 @@ export namespace MailsModel {
         
         priority: z.enum(["normal", "low", "high"]).optional(),
 
+        encrypted: z.boolean().describe(
+            "Whether the content is OpenPGP-encrypted. With PGP/MIME, the encrypted message is the attachment that follows the `application/pgp-encrypted` one; otherwise it is in `body.text`."
+        ),
+
         attachments: z.array(MailAttachment),
         body: MailBody
     });
@@ -115,12 +119,34 @@ export namespace MailsModel.GetAll {
 
 export namespace MailsModel.Create {
 
+    /**
+     * An ASCII-armored OpenPGP message and nothing else, so that readable text sent
+     * here by mistake is rejected. PGP/MIME also requires it to be 7-bit.
+     */
+    const PgpMessage = z.string().regex(
+        /^-----BEGIN PGP MESSAGE-----\r?\n[\t\r\n\x20-\x7E]+\n-----END PGP MESSAGE-----[\t\r\n ]*$/
+    );
+
+    export const MailBody = MailsModel.MailBody.extend({
+        pgpMessage: PgpMessage.optional().describe(
+            "The whole content, attachments included, as an ASCII-armored OpenPGP message encrypted by the client. The mail is stored and sent as PGP/MIME. Can't be combined with `text`, `html` or attachments."
+        )
+    }).refine(
+        body => body.pgpMessage === undefined || (body.text === undefined && body.html === undefined),
+        "pgpMessage can't be combined with text or html"
+    );
+
+    export type MailBody = z.infer<typeof MailBody>;
+
     export const Body = MailsModel.Mail.omit({
         uid: true,
         rawHeaders: true,
         rawFlags: true,
+        encrypted: true,
         attachments: true,
         date: true
+    }).extend({
+        body: MailBody
     });
 
     export type Body = z.infer<typeof Body>;

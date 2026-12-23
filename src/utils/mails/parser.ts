@@ -37,6 +37,8 @@ export class MailParser {
             
             priority: this.parsePriority(parsed.headers),
 
+            encrypted: this.isEncrypted(parsed.text, parsed.attachments),
+
             attachments: this.parseAttachments(parsed.attachments),
             body: this.getBody(parsed.text, parsed.html)
         };
@@ -239,6 +241,33 @@ export class MailParser {
     ): Promise<MailParser.AttachmentContent[]> {
         const parsed = await PostalMime.parse(source);
         return parsed.attachments.map(attachment => this.normalizeAttachment(attachment));
+    }
+
+    /** Type of the part that introduces a PGP/MIME message (RFC 3156); the next part is the message. */
+    static readonly PGP_MIME_TYPE = 'application/pgp-encrypted';
+
+    /**
+     * Whether the content is OpenPGP-encrypted: as PGP/MIME, or as an armored
+     * message in the text. PGP/MIME is recognised by its parts, not by the mail's
+     * own content type, which some mail servers rewrite to `multipart/mixed`.
+     */
+    private static isEncrypted(text: string | undefined, attachments: Attachment[]): boolean {
+        return attachments.some(attachment => attachment.mimeType === this.PGP_MIME_TYPE)
+            || /^-----BEGIN PGP MESSAGE-----[ \t]*$/m.test(text ?? '');
+    }
+
+    /**
+     * The encrypted message of a PGP/MIME mail, or `null` if the mail isn't PGP/MIME.
+     * Throws for a binary message, which RFC 3156 doesn't allow: read as text it
+     * would be damaged, and the caller stores it back.
+     */
+    static async getPgpMessage(
+        source: string | ArrayBuffer | Uint8Array | Blob | Buffer | ReadableStream
+    ): Promise<string | null> {
+        const { attachments } = await PostalMime.parse(source);
+        const control = attachments.findIndex(attachment => attachment.mimeType === this.PGP_MIME_TYPE);
+        const message = control === -1 ? undefined : attachments[control + 1];
+        return message ? new TextDecoder('utf-8', { fatal: true }).decode(this.normalizeAttachment(message).content) : null;
     }
 
     /** Normalize one postal-mime attachment without touching unrelated parts. */
