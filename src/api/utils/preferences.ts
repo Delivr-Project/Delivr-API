@@ -40,6 +40,12 @@ export namespace UserPreferences {
             // every folder without a special use. Default: Spam and Trash.
             folders: z.array(EmptyFolderButtonFolder).default(["spam", "trash"]),
         }),
+        "search-scope": z.object({
+            // Whether opening the mail search scopes it to the folder that is open,
+            // as an `in:` filter the user can remove. Default on; turned off, the
+            // search starts across all folders.
+            defaultToCurrentFolder: z.boolean().default(true),
+        }),
         "onboarding": z.object({
             // Whether the user has completed the one-time, platform-wide welcome
             // onboarding (preferences setup). Drives the first-login redirect,
@@ -194,6 +200,14 @@ export class UserPreferencesHandler {
 
     static async setEmptyFolderButton(userID: number, data: z.infer<(typeof UserPreferences.schemas)["empty-folder-button"]>) {
         await this.set(userID, "empty-folder-button", data);
+    }
+
+    static async getSearchScope(userID: number) {
+        return this.get(userID, "search-scope");
+    }
+
+    static async setSearchScope(userID: number, data: z.infer<(typeof UserPreferences.schemas)["search-scope"]>) {
+        await this.set(userID, "search-scope", data);
     }
 
     static async getOnboarding(userID: number) {

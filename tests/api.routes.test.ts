@@ -846,6 +846,64 @@ describe("Account Preferences Routes", async () => {
         await makeAPIRequest("/v1/account/preferences/empty-folder-button", {}, 401);
     });
 
+    test("GET /v1/account/preferences/search-scope defaults to the current folder with no stored row", async () => {
+
+        const searchScopeUser = await seedUser("user", { username: "searchscopeuser" }, "ScopeP@ss1");
+        const searchScopeSession = await seedSession(searchScopeUser.id).then(s => s.token);
+
+        const data = await makeAPIRequest("/v1/account/preferences/search-scope", {
+            authToken: searchScopeSession,
+            expectedBodySchema: AccountPreferencesModel.SearchScope.Response
+        });
+
+        expect(data.defaultToCurrentFolder).toBe(true);
+
+        // Default is computed, not persisted.
+        const dbresult = DB.instance().select().from(DB.Tables.userPreferences).where(
+            eq(DB.Tables.userPreferences.user_id, searchScopeUser.id)
+        ).all();
+        expect(dbresult.length).toBe(0);
+
+        SessionHandler.inValidateAllSessionsForUser(searchScopeUser.id);
+        DB.instance().delete(DB.Tables.users).where(eq(DB.Tables.users.id, searchScopeUser.id)).run();
+    });
+
+    test("PUT /v1/account/preferences/search-scope persists the setting and reads it back", async () => {
+
+        await makeAPIRequest("/v1/account/preferences/search-scope", {
+            method: "PUT",
+            authToken: session_token,
+            body: { defaultToCurrentFolder: false }
+        });
+
+        const data = await makeAPIRequest("/v1/account/preferences/search-scope", {
+            authToken: session_token,
+            expectedBodySchema: AccountPreferencesModel.SearchScope.Response
+        });
+
+        expect(data.defaultToCurrentFolder).toBe(false);
+
+        const dbresult = DB.instance().select().from(DB.Tables.userPreferences).where(
+            and(
+                eq(DB.Tables.userPreferences.user_id, preferencesTestUser.id),
+                eq(DB.Tables.userPreferences.key, "search-scope")
+            )
+        ).all();
+        expect(dbresult.length).toBe(1);
+    });
+
+    test("PUT /v1/account/preferences/search-scope rejects a non-boolean value", async () => {
+        await makeAPIRequest("/v1/account/preferences/search-scope", {
+            method: "PUT",
+            authToken: session_token,
+            body: { defaultToCurrentFolder: "no" }
+        }, 400);
+    });
+
+    test("GET /v1/account/preferences/search-scope without auth fails", async () => {
+        await makeAPIRequest("/v1/account/preferences/search-scope", {}, 401);
+    });
+
     test("GET /v1/account/preferences returns every preference with defaults when nothing is saved yet", async () => {
 
         const allPrefsUser = await seedUser("user", { username: "allprefsdefaultuser" }, "AllP@ss1");
@@ -864,6 +922,7 @@ describe("Account Preferences Routes", async () => {
             "folder-dnd": { enabled: false },
             "split-view-hover-actions": { enabled: false },
             "empty-folder-button": { folders: ["spam", "trash"] },
+            "search-scope": { defaultToCurrentFolder: true },
             "onboarding": { completed: false },
         });
 
@@ -4495,6 +4554,66 @@ describe("Mail Search Routes", async () => {
         });
 
         expect(data.results.length).toBeLessThanOrEqual(5);
+    });
+
+    test("GET /v1/mail-accounts/:mailAccountID/search with mailbox filter only searches those mailboxes", async () => {
+
+        const data = await makeAPIRequest(`/v1/mail-accounts/${mailAccountID}/search?q=hello&mailboxes=INBOX`, {
+            authToken: session_token,
+            expectedBodySchema: SearchModel.QuickSearch.Response
+        });
+
+        expect(data.mailboxesSearched).toBe(1);
+        expect(data.results.length).toBeGreaterThan(0);
+        for (const result of data.results) {
+            expect(result.mailboxPath).toBe("INBOX");
+        }
+    });
+
+    test("search with a mailbox filter covers Trash, which is excluded by default", async () => {
+
+        // A mail that only exists in Trash, so a search across all folders skips it.
+        const subject = `Trash only search ${randomUUID()}`;
+        const rawMessage = [
+            "From: sender@example.com",
+            "To: testuser@example.com",
+            `Subject: ${subject}`,
+            `Message-ID: <${randomUUID()}@example.com>`,
+            "Content-Type: text/plain; charset=utf-8",
+            "",
+            "Deleted search body",
+            ""
+        ].join("\r\n");
+
+        const uid = await testIMAPClient.createMail("Trash", rawMessage, []);
+        if (!uid) throw new Error("Failed to create trash search test mail");
+
+        try {
+            const q = encodeURIComponent(subject);
+
+            const unscoped = await makeAPIRequest(`/v1/mail-accounts/${mailAccountID}/search?q=${q}`, {
+                authToken: session_token,
+                expectedBodySchema: SearchModel.QuickSearch.Response
+            });
+            expect(unscoped.results.some(result => result.mailboxPath === "Trash")).toBe(false);
+
+            const quick = await makeAPIRequest(`/v1/mail-accounts/${mailAccountID}/search?q=${q}&mailboxes=Trash`, {
+                authToken: session_token,
+                expectedBodySchema: SearchModel.QuickSearch.Response
+            });
+            expect(quick.mailboxesSearched).toBe(1);
+            expect(quick.results.map(result => [result.mailboxPath, result.mail.subject])).toEqual([["Trash", subject]]);
+
+            const advanced = await makeAPIRequest(`/v1/mail-accounts/${mailAccountID}/search?mailboxes=Trash`, {
+                method: "POST",
+                authToken: session_token,
+                body: { subject },
+                expectedBodySchema: SearchModel.CrossFolderSearch.Response
+            });
+            expect(advanced.results.map(result => [result.mailboxPath, result.mail.subject])).toEqual([["Trash", subject]]);
+        } finally {
+            await testIMAPClient.permanentlyDelete("Trash", [uid]);
+        }
     });
 
     test("POST /v1/mail-accounts/:mailAccountID/search performs advanced search by subject", async () => {

@@ -93,9 +93,13 @@ export namespace SearchModel.CrossFolderSearch {
         offset: z.coerce.number().int().min(0).default(0)
             .describe("Number of results to skip for pagination"),
         
-        /** Specific mailboxes to search (comma-separated paths, searches all if not specified) */
+        /**
+         * Specific mailboxes to search (comma-separated paths, searches all if not
+         * specified) — what the web client's `in:` filter sends. Listed mailboxes
+         * are searched as given, so the include/exclude options don't apply to them.
+         */
         mailboxes: z.string().optional()
-            .describe("Comma-separated list of mailbox paths to search (searches all if not specified)"),
+            .describe("Comma-separated list of mailbox paths to search (searches all if not specified). When given, exactly these mailboxes are searched, even Trash, Spam or Drafts, regardless of the other folder options."),
         
         /** Mailboxes to exclude from search (comma-separated paths) */
         excludeMailboxes: z.string().optional()
@@ -172,6 +176,9 @@ export namespace SearchModel.QuickSearch {
         /** Offset for pagination */
         offset: z.coerce.number().int().min(0).default(0)
             .describe("Number of results to skip for pagination"),
+
+        /** Specific mailboxes to search, the same filter as in the advanced search */
+        mailboxes: SearchModel.CrossFolderSearch.Query.shape.mailboxes,
 
         /** Whether to include Trash folder in search */
         includeTrash: z.coerce.boolean().default(false)

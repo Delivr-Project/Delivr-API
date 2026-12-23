@@ -319,6 +319,54 @@ router.put('/empty-folder-button',
 
 );
 
+router.get('/search-scope',
+
+    APIRouteSpec.authenticated({
+        summary: "Get search scope preference",
+        description: "Retrieve whether the authenticated user's mail search starts scoped to the folder that is open.",
+        tags: [DOCS_TAGS.ACCOUNT_PREFERENCES],
+
+        responses: APIResponseSpec.describeBasic(
+            APIResponseSpec.success("Search scope preference retrieved successfully", AccountPreferencesModel.SearchScope.Response),
+        )
+    }),
+
+    async (c) => {
+        const authContext = AuthHandler.AuthContext.getAsSession(c);
+
+        const preference = await UserPreferencesHandler.getSearchScope(authContext.user_id);
+
+        return APIResponse.success(c, "Search scope preference retrieved successfully", preference);
+    }
+
+);
+
+router.put('/search-scope',
+
+    APIRouteSpec.authenticated({
+        summary: "Update search scope preference",
+        description: "Set whether the authenticated user's mail search starts scoped to the folder that is open. When turned off, the search starts across all folders.",
+        tags: [DOCS_TAGS.ACCOUNT_PREFERENCES],
+
+        responses: APIResponseSpec.describeWithWrongInputs(
+            APIResponseSpec.successNoData("Search scope preference updated successfully"),
+        )
+    }),
+
+    validator("json", AccountPreferencesModel.SearchScope.Body),
+
+    async (c) => {
+        const authContext = AuthHandler.AuthContext.getAsSession(c);
+
+        const body = c.req.valid("json");
+
+        await UserPreferencesHandler.setSearchScope(authContext.user_id, body);
+
+        return APIResponse.successNoData(c, "Search scope preference updated successfully");
+    }
+
+);
+
 router.get('/onboarding',
 
     APIRouteSpec.authenticated({
