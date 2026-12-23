@@ -264,6 +264,21 @@ describe("Utility Tests", () => {
         }).encrypted).toBe(true);
     });
 
+    test("The message of a PGP/MIME mail is read back unchanged", async () => {
+        const readBack = async (source: string) => (await MailParser.getPgpMessage(source))?.replaceAll("\r\n", "\n").trim();
+
+        expect(await readBack(pgpMimeSource())).toBe(PGP_MESSAGE.trim());
+        expect(await readBack(pgpMimeSource({
+            contentType: "multipart/mixed",
+            firstPart: "Content-Type: application/pdf\n\nnot the message"
+        }))).toBe(PGP_MESSAGE.trim());
+
+        await expect(MailParser.getPgpMessage(Buffer.from(pgpMimeSource({ message: "\xc1\xff\xfe binary" }), "latin1"))).rejects.toThrow();
+
+        // an armored message in the text is ordinary text to the API
+        expect(await MailParser.getPgpMessage(`Content-Type: text/plain\r\n\r\n${PGP_MESSAGE}`)).toBeNull();
+    });
+
     test("SMTP size rejections are recognised", () => {
         expect(SMTPAccount.isMessageTooLargeError({ code: "EMESSAGE", message: "Message size larger than allowed 35882577" })).toBe(true);
         expect(SMTPAccount.isMessageTooLargeError({ code: "EMESSAGE", responseCode: 552, response: "552-5.3.4 Your message exceeded Google's message size limits." })).toBe(true);

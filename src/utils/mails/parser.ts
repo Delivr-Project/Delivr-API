@@ -256,6 +256,20 @@ export class MailParser {
             || /^-----BEGIN PGP MESSAGE-----[ \t]*$/m.test(text ?? '');
     }
 
+    /**
+     * The encrypted message of a PGP/MIME mail, or `null` if the mail isn't PGP/MIME.
+     * Throws for a binary message, which RFC 3156 doesn't allow: read as text it
+     * would be damaged, and the caller stores it back.
+     */
+    static async getPgpMessage(
+        source: string | ArrayBuffer | Uint8Array | Blob | Buffer | ReadableStream
+    ): Promise<string | null> {
+        const { attachments } = await PostalMime.parse(source);
+        const control = attachments.findIndex(attachment => attachment.mimeType === this.PGP_MIME_TYPE);
+        const message = control === -1 ? undefined : attachments[control + 1];
+        return message ? new TextDecoder('utf-8', { fatal: true }).decode(this.normalizeAttachment(message).content) : null;
+    }
+
     /** Normalize one postal-mime attachment without touching unrelated parts. */
     private static normalizeAttachment(attachment: Attachment): MailParser.AttachmentContent {
         const raw = attachment.content;
