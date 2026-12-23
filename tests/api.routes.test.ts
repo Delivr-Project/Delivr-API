@@ -28,6 +28,7 @@ import { ConfigHandler } from "../src/utils/config";
 import { Logger } from "../src/utils/logger";
 import { ImapFlow } from "imapflow";
 import MailComposer from "nodemailer/lib/mail-composer";
+import { PGP_MESSAGE, pgpMimeSource } from "./helpers/pgp";
 
 type SeededUser = Omit<DB.Models.User, "password_hash"> & { password: string };
 type SeededSession = Awaited<ReturnType<typeof SessionHandler.createSession>>;
@@ -4349,6 +4350,48 @@ describe("Mail Mailbox Mails Routes", async () => {
         } finally {
             smtp.restore();
             await takeFromMailbox("INBOX", "SMTP connection failure");
+        }
+    });
+
+    // ── Mails encrypted by the client ──
+
+    // The message has to be readable in the source as it is: not base64-encoded a
+    // second time, and with the line endings mail requires.
+    const PGP_MESSAGE_IN_SOURCE = PGP_MESSAGE.replaceAll("\n", "\r\n");
+
+    test("Encrypted mails are marked in the full view, the summary view and on their own", async () => {
+        const mailbox = "EncryptedView";
+        await testIMAPClient.createMailbox(mailbox);
+
+        try {
+            // 600 KB, so that a view that loads only a part of large mails does so here
+            const largeMessage = PGP_MESSAGE.replace("\n\n", `\n\n${`${"A".repeat(60)}\n`.repeat(10_000)}`);
+            await testIMAPClient.createMail(mailbox, pgpMimeSource({ subject: "Large PGP/MIME", message: largeMessage }), []);
+            await testIMAPClient.createMail(mailbox, `Subject: In the text\r\n\r\n${PGP_MESSAGE_IN_SOURCE}`, []);
+            await testIMAPClient.createMail(mailbox, "Subject: Readable\r\n\r\nHello", []);
+
+            const path = `/v1/mail-accounts/${mailAccountID}/mailboxes/${mailbox}/mails`;
+            const expected = [["Large PGP/MIME", true], ["In the text", true], ["Readable", false]];
+            let uids: number[] = [];
+
+            for (const view of ["full", "summary"]) {
+                const mails = await makeAPIRequest(`${path}?view=${view}&order=oldest`, {
+                    authToken: session_token,
+                    expectedBodySchema: MailsModel.GetAll.Response
+                });
+                expect(mails.map(mail => [mail.subject, mail.encrypted])).toEqual(expected);
+                uids = mails.map(mail => mail.uid);
+            }
+
+            for (const [i, expectedMail] of expected.entries()) {
+                const mail = await makeAPIRequest(`${path}/${uids[i]}`, {
+                    authToken: session_token,
+                    expectedBodySchema: MailsModel.GetByUID.Response
+                });
+                expect([mail.subject, mail.encrypted]).toEqual(expectedMail);
+            }
+        } finally {
+            await testIMAPClient.deleteMailbox(mailbox);
         }
     });
 

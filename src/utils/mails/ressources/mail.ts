@@ -23,6 +23,8 @@ export class MailRessource implements MailRessource.IMail {
 
     readonly priority?: "normal" | "low" | "high" | undefined;
 
+    readonly encrypted: boolean;
+
     readonly attachments: MailRessource.MailAttachment[];
     readonly body: MailRessource.MailBody;
 
@@ -46,6 +48,11 @@ export class MailRessource implements MailRessource.IMail {
         this.inReplyTo = data.inReplyTo;
         
         this.priority = data.priority;
+
+        // `attachments` can come from the structure of a mail that was only partly
+        // loaded, so what the parser saw of it may lack the PGP/MIME parts.
+        this.encrypted = data.encrypted
+            || data.attachments.some(attachment => attachment.contentType === MailParser.PGP_MIME_TYPE);
 
         this.attachments = data.attachments;
         this.body = data.body;
@@ -168,6 +175,9 @@ export namespace MailRessource {
         inReplyTo?: string;
             
         priority?: "normal" | "low" | "high" | undefined;
+
+        /** The content is OpenPGP-encrypted. Only clients hold keys, so it is never decrypted here. */
+        encrypted: boolean;
 
         attachments: MailAttachment[];
         body: MailBody;

@@ -77,6 +77,10 @@ export namespace MailsModel {
         
         priority: z.enum(["normal", "low", "high"]).optional(),
 
+        encrypted: z.boolean().describe(
+            "Whether the content is OpenPGP-encrypted. With PGP/MIME, the encrypted message is the attachment that follows the `application/pgp-encrypted` one; otherwise it is in `body.text`."
+        ),
+
         attachments: z.array(MailAttachment),
         body: MailBody
     });
@@ -119,6 +123,7 @@ export namespace MailsModel.Create {
         uid: true,
         rawHeaders: true,
         rawFlags: true,
+        encrypted: true,
         attachments: true,
         date: true
     });
