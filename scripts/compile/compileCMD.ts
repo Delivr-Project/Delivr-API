@@ -52,16 +52,16 @@ export class CompileAllCMD extends CLIBaseCommand<typeof CMD_ARG_SPEC> {
     }
 
     override async run(args: CLICommandArgParser.ParsedArgs<typeof CMD_ARG_SPEC>, ctx: CLICommandContext): Promise<boolean> {
-        const builds: Promise<void>[] = [];
+        const builds: Promise<boolean>[] = [];
 
         const version_settings = await CompileUtils.getTargetVersion(args.args.all);
 
         for (const platform in Platforms) {
             builds.push(new Compiler(platform as PlatformArg, ...version_settings).build());
         }
-        await Promise.all(builds);
+        const results = await Promise.all(builds);
 
-        return true;
+        return results.every(Boolean);
     }
 }
 
@@ -86,9 +86,7 @@ export class CompileToTargetCMD extends CLIBaseCommand<typeof CMD_ARG_SPEC> {
             return false;
         }
         const version_settings = await CompileUtils.getTargetVersion(args.args.all);
-        await new Compiler(platform, ...version_settings).build();
-
-        return true;
+        return await new Compiler(platform, ...version_settings).build();
     }
 
 }

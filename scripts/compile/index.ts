@@ -1,4 +1,4 @@
-import { CLIApp, type CLIBaseCommand, type CLICommandArg, type CLICommandContext } from "@cleverjs/cli";
+import { CLIApp, type CLICommandArg, type CLICommandContext } from "@cleverjs/cli";
 import { CompileAllCMD, CompileToTargetCMD } from "./compileCMD";
 import { Platforms } from "./compiler";
 
@@ -13,7 +13,7 @@ class CompileCMD extends CLIApp {
         const cmd_name = args[0] as string | undefined;
 
         if (!cmd_name) {
-            return (this.registry.get(["auto"] as any) as CLIBaseCommand).run({ args: {}, flags: {} }, ctx);
+            return super.dispatch(["auto"], ctx);
         }
 
         ctx.raw_parent_args.push("bun", "compile");

@@ -36,7 +36,12 @@ services:
     ports:
       - "14128:14128"
     environment:
-      DELIVR_API_URL: https://api.delivr.example.com/v1
+      # The web client calls the API on its own domain. The reverse proxy in front of both
+      # containers serves the API at api.delivr.example.com and also forwards
+      # delivr.example.com/api/v1/... to the API's /v1/... (strip /api, keep the path encoded,
+      # forward only /api/v1/); the rest of delivr.example.com goes to port 14128.
+      # The proxy also compresses the responses; the API sends them uncompressed.
+      DELIVR_API_URL: https://delivr.example.com/api/v1
       DELIVR_APP_URL: https://delivr.example.com
 
       DELIVR_ENABLE_SIGNUP: false

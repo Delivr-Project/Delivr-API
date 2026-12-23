@@ -13,7 +13,7 @@ speaking IMAP and SMTP so your inbox stays yours.
 
 [![Bun](https://img.shields.io/badge/Bun-1.x-000000?logo=bun&logoColor=white)](https://bun.sh)
 [![Hono](https://img.shields.io/badge/Hono-4.x-E36002?logo=hono&logoColor=white)](https://hono.dev)
-[![TypeScript](https://img.shields.io/badge/TypeScript-6.x-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+[![TypeScript](https://img.shields.io/badge/TypeScript-7.x-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 [![Drizzle](https://img.shields.io/badge/Drizzle-ORM-C5F74F?logo=drizzle&logoColor=black)](https://orm.drizzle.team)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-00bcff)](./LICENSE)
 
@@ -30,7 +30,7 @@ speaking IMAP and SMTP so your inbox stays yours.
 - 📎 **Privacy-first attachments** — content is **never stored or cached** server-side. Attachments are re-fetched from IMAP, parsed in-memory, and streamed out with `Cache-Control: no-store`.
 - ⚡ **Bulk mail actions** — move, copy, delete, and flag many messages in one request.
 - 🖼️ **BIMI brand logos** — resolves sender brand logos from DNS for use as profile pictures; only record metadata is read, the logo is never fetched or stored.
-- 🔐 **JWT auth + API keys** — token-based sessions plus scoped API keys for programmatic access.
+- 🔐 **Sessions + API keys** — opaque bearer tokens checked against the database on every request (no JWT), with API keys for programmatic access.
 - 🔒 **ECC crypto** — mail-backend credentials protected with elliptic-curve encryption and signing.
 - 📖 **First-class OpenAPI** — every route is documented via `hono-openapi` and browsable through an embedded [Scalar](https://scalar.com) reference.
 - 🗄️ **Zero-setup database** — SQLite out of the box, with no separate database server to run. PostgreSQL and MySQL schemas exist and runtime support is planned ([#10](https://github.com/Delivr-Project/Delivr-API/issues/10)).
@@ -43,7 +43,7 @@ speaking IMAP and SMTP so your inbox stays yours.
 |-------|--------|
 | Runtime | **Bun 1.x** |
 | Framework | **Hono 4.x** |
-| Language | **TypeScript 6.x** |
+| Language | **TypeScript 7.x** |
 | ORM | **Drizzle ORM** + Drizzle Kit |
 | Validation | **Zod 4.x** + `@hono/standard-validator` |
 | API Docs | `hono-openapi` + `@scalar/hono-api-reference` |

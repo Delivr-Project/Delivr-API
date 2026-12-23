@@ -66,8 +66,12 @@ export class Compiler {
         this.command.env.APP_VERSION = this.version;
 
         this.command.addArg("--asset ./drizzle/migrations");
+        // hono-openapi's JSON-schema helper imports this optional zod 3 converter on demand. Zod 4
+        // doesn't need it and it isn't installed, so leave it out instead of failing to resolve it.
+        this.command.addArg("--external zod-to-json-schema");
 	}
 
+    /** Runs the build. Returns `false` after logging the error, so the CLI exits with code 1. */
     async build() {
         try {
             console.log(`Building from sources. Version: ${this.version} Platform: ${this.platform}`);
@@ -75,8 +79,10 @@ export class Compiler {
             const output = await Bun.$`${{ raw: this.command.getCommand() }}`.text();
 
             console.log(output);
+            return true;
         } catch (err: any) {
             console.log(`Compiling Failed:\n`, err);
+            return false;
         }
     }
 
