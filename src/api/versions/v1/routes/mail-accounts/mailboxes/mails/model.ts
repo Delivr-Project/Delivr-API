@@ -78,7 +78,7 @@ export namespace MailsModel {
         priority: z.enum(["normal", "low", "high"]).optional(),
 
         encrypted: z.boolean().describe(
-            "Whether the content is OpenPGP-encrypted. With PGP/MIME, the encrypted message is the attachment that follows the `application/pgp-encrypted` one; otherwise it is in `body.text`."
+            "Whether the content is OpenPGP-encrypted. With PGP/MIME, the encrypted message is the attachment after the control part, which is the `application/pgp-encrypted` one that only holds `Version: 1`; otherwise it is in `body.text`."
         ),
 
         attachments: z.array(MailAttachment),

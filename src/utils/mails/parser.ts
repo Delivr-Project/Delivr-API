@@ -243,8 +243,15 @@ export class MailParser {
         return parsed.attachments.map(attachment => this.normalizeAttachment(attachment));
     }
 
-    /** Type of the part that introduces a PGP/MIME message (RFC 3156); the next part is the message. */
-    static readonly PGP_MIME_TYPE = 'application/pgp-encrypted';
+    /**
+     * The two parts of a PGP/MIME message (RFC 3156): a control part, then the encrypted
+     * message. Attached `.pgp` and `.gpg` files have the same type as the control part.
+     */
+    private static readonly PGP_CONTROL_TYPE = 'application/pgp-encrypted';
+    private static readonly PGP_MESSAGE_TYPE = 'application/octet-stream';
+
+    /** The control part only holds `Version: 1`; an encrypted file is always larger than this. */
+    private static readonly MAX_PGP_CONTROL_BYTES = 32;
 
     /**
      * Whether the content is OpenPGP-encrypted: as PGP/MIME, or as an armored
@@ -252,22 +259,45 @@ export class MailParser {
      * own content type, which some mail servers rewrite to `multipart/mixed`.
      */
     private static isEncrypted(text: string | undefined, attachments: Attachment[]): boolean {
-        return attachments.some(attachment => attachment.mimeType === this.PGP_MIME_TYPE)
-            || /^-----BEGIN PGP MESSAGE-----[ \t]*$/m.test(text ?? '');
+        return attachments.some((attachment, i) =>
+            this.isPgpControlPart(attachment) && attachments[i + 1]?.mimeType === this.PGP_MESSAGE_TYPE
+        ) || /^-----BEGIN PGP MESSAGE-----[ \t]*$/m.test(text ?? '');
+    }
+
+    private static isPgpControlPart(attachment: Attachment): boolean {
+        return attachment.mimeType === this.PGP_CONTROL_TYPE
+            && this.byteLengthOf(attachment.content) <= this.MAX_PGP_CONTROL_BYTES
+            && /^\s*Version:\s*1\s*$/i.test(new TextDecoder().decode(this.normalizeAttachment(attachment).content));
     }
 
     /**
-     * The encrypted message of a PGP/MIME mail, or `null` if the mail isn't PGP/MIME.
-     * Throws for a binary message, which RFC 3156 doesn't allow: read as text it
-     * would be damaged, and the caller stores it back.
+     * Whether attachment metadata alone shows PGP/MIME, for mails whose parts weren't
+     * loaded. Unlike a control part, an attached file is larger and named `.pgp` or `.gpg`.
+     */
+    static hasPgpMimeParts(attachments: MailRessource.MailAttachment[]): boolean {
+        return attachments.some(({ contentType, size, filename }, i) =>
+            contentType === this.PGP_CONTROL_TYPE
+            && size <= this.MAX_PGP_CONTROL_BYTES
+            && !/\.(pgp|gpg)$/i.test(filename ?? '')
+            && attachments[i + 1]?.contentType === this.PGP_MESSAGE_TYPE
+        );
+    }
+
+    /**
+     * The encrypted message of a `multipart/encrypted` mail, as it is stored (binary if
+     * another client didn't armor it). `null` for every other mail, also if it has PGP/MIME
+     * parts: the caller rebuilds the mail from the message alone, so nothing else may be in it.
      */
     static async getPgpMessage(
         source: string | ArrayBuffer | Uint8Array | Blob | Buffer | ReadableStream
-    ): Promise<string | null> {
-        const { attachments } = await PostalMime.parse(source);
-        const control = attachments.findIndex(attachment => attachment.mimeType === this.PGP_MIME_TYPE);
-        const message = control === -1 ? undefined : attachments[control + 1];
-        return message ? new TextDecoder('utf-8', { fatal: true }).decode(this.normalizeAttachment(message).content) : null;
+    ): Promise<Buffer | null> {
+        const { headers, text, html, attachments } = await PostalMime.parse(source);
+        const contentType = headers.find(header => header.key === 'content-type')?.value ?? '';
+        if (!/^multipart\/encrypted\b/i.test(contentType) || text?.trim() || html?.trim()) return null;
+
+        const [control, message] = attachments;
+        if (!control || !message || attachments.length > 2 || !this.isPgpControlPart(control)) return null;
+        return Buffer.from(this.normalizeAttachment(message).content);
     }
 
     /** Normalize one postal-mime attachment without touching unrelated parts. */

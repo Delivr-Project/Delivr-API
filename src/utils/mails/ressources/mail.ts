@@ -51,8 +51,7 @@ export class MailRessource implements MailRessource.IMail {
 
         // `attachments` can come from the structure of a mail that was only partly
         // loaded, so what the parser saw of it may lack the PGP/MIME parts.
-        this.encrypted = data.encrypted
-            || data.attachments.some(attachment => attachment.contentType === MailParser.PGP_MIME_TYPE);
+        this.encrypted = data.encrypted || MailParser.hasPgpMimeParts(data.attachments);
 
         this.attachments = data.attachments;
         this.body = data.body;

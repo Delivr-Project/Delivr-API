@@ -1,5 +1,6 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { isAscii } from "node:buffer";
 import { MailsModel } from "./model";
 import { APIResponse } from "../../../../../../utils/api-res";
 import { APIResponseSpec, APIRouteSpec } from "../../../../../../utils/specHelpers";
@@ -112,7 +113,7 @@ const enforceMailBodyLimit: MiddlewareHandler = async (c, next) => {
  * With a `pgpMessage`, that is the whole content: texts and attachments in
  * `options` are left out.
  */
-async function buildDraftMessage(options: Mail.Options, pgpMessage?: string): Promise<Buffer> {
+async function buildDraftMessage(options: Mail.Options, pgpMessage?: string | Buffer): Promise<Buffer> {
     const root = pgpMessage === undefined
         ? new MailComposer(options).compile()
         : composePgpMime(options, pgpMessage);
@@ -127,17 +128,19 @@ async function buildDraftMessage(options: Mail.Options, pgpMessage?: string): Pr
 
 /**
  * PGP/MIME (RFC 3156) around a message the client encrypted. Both parts are 7-bit
- * by definition, but nodemailer would base64-encode them if not told so.
+ * by definition, but nodemailer would base64-encode them if not told so. Only a
+ * binary message, which another mail client may have stored, needs that.
  */
-function composePgpMime({ text, html, attachments, ...headers }: Mail.Options, pgpMessage: string) {
+function composePgpMime({ text, html, attachments, ...headers }: Mail.Options, pgpMessage: string | Buffer) {
+    const is7Bit = typeof pgpMessage === 'string' || isAscii(pgpMessage);
     const root = new MailComposer(headers).compile();
     root.setHeader('Content-Type', 'multipart/encrypted; protocol="application/pgp-encrypted"');
     root.createChild('application/pgp-encrypted')
         .setHeader('Content-Transfer-Encoding', '7bit')
         .setContent('Version: 1\r\n');
     root.createChild('application/octet-stream', { filename: 'encrypted.asc' })
-        .setHeader({ 'Content-Transfer-Encoding': '7bit', 'Content-Disposition': 'inline' })
-        .setContent(pgpMessage.replace(/\r\n?|\n/g, '\r\n'));
+        .setHeader({ 'Content-Transfer-Encoding': is7Bit ? '7bit' : 'base64', 'Content-Disposition': 'inline' })
+        .setContent(is7Bit ? pgpMessage.toString().replace(/\r\n?|\n/g, '\r\n') : pgpMessage);
     return root;
 }
 
@@ -446,7 +449,7 @@ router.put('/:mailUID',
 
     APIRouteSpec.authenticated({
         summary: "Update Mail",
-        description: "Update a mail's content, attachments or flags (for drafts). Content and attachment changes replace the mail with a new one (new UID) and remove the old version; flag-only changes are applied in place. Supports JSON bodies and multipart bodies that add attachments, with the same size limits as creating a mail; `removeAttachments` drops existing attachments by id. A PGP/MIME mail keeps its encrypted message unless a new `body` replaces it.",
+        description: "Update a mail's content, attachments or flags (for drafts). Content and attachment changes replace the mail with a new one (new UID) and remove the old version; flag-only changes are applied in place. Supports JSON bodies and multipart bodies that add attachments, with the same size limits as creating a mail; `removeAttachments` drops existing attachments by id. The encrypted message of a PGP/MIME mail is only dropped when `body.pgpMessage` replaces it or `removeAttachments` lists its parts; as long as an update brings no text or files, the mail stays PGP/MIME.",
         tags: [DOCS_TAGS.MAIL_ACCOUNTS.MAILBOXES_MAILS],
         requestBody: {
             required: true,
@@ -498,15 +501,20 @@ router.put('/:mailUID',
 
             // Handle content update (replaces the mail)
             if (hasContentUpdate) {
-                const storedPgpMessage = mailData.encrypted ? await MailParser.getPgpMessage(source) : null;
-                const pgpMessage = body.body ? body.body.pgpMessage : storedPgpMessage ?? undefined;
-                if (pgpMessage !== undefined && (files.length > 0 || removeIds.size > 0)) {
+                const changesAttachments = files.length > 0 || removeIds.size > 0;
+                let pgpMessage: string | Buffer | undefined = body.body?.pgpMessage;
+                if (pgpMessage !== undefined && changesAttachments) {
                     return APIResponse.badRequest(c, PGP_ATTACHMENTS_ERROR);
                 }
-                // The stored parts don't outlive a switch in either direction: PGP/MIME
-                // parts aren't attachments, and plain attachments are inside the
-                // message once the content is encrypted.
-                if (pgpMessage !== undefined || storedPgpMessage !== null) {
+                // An update that brings nothing readable leaves a PGP/MIME mail as it is.
+                // Any other one keeps its parts like all attachments: the client may not
+                // know what they are, so they only go when it removes them.
+                if (pgpMessage === undefined && mailData.encrypted
+                    && !changesAttachments && !body.body?.text && !body.body?.html) {
+                    pgpMessage = await MailParser.getPgpMessage(source) ?? undefined;
+                }
+                // The message is the whole content, so nothing of the old version stays next to it.
+                if (pgpMessage !== undefined) {
                     for (const attachment of mailData.attachments) removeIds.add(attachment.id);
                 }
 
