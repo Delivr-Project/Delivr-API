@@ -2828,6 +2828,54 @@ describe("Mail Mailbox Mails Routes", async () => {
         });
     }
 
+    test("Quotes in a display name don't add recipients", async () => {
+        const recipients = [
+            { name: 'a" <injected@example.com>, "b', address: "receiver@example.com" },
+            { name: 'Back\\slash, "Quoted" Jörg', address: "second@example.com" },
+            { name: "", address: "unnamed@example.com" }
+        ];
+        const sender = { name: 'Sender "Nick" Name', address: "sender@example.com" };
+        const smtp = mockSMTPTransport();
+
+        const created = await makeAPIRequest(`/v1/mail-accounts/${mailAccountID}/mailboxes/INBOX/mails`, {
+            method: "POST",
+            authToken: session_token,
+            body: {
+                from: sender,
+                to: recipients,
+                cc: recipients,
+                bcc: recipients,
+                replyTo: recipients,
+                subject: "Quoted display names",
+                body: { text: "Hello" },
+                flags: { draft: true }
+            },
+            expectedBodySchema: MailsModel.Create.Response
+        });
+        let uid = created.uid;
+
+        try {
+            const expected = { from: sender, to: recipients, cc: recipients, bcc: recipients, replyTo: recipients };
+            expect((await testIMAPClient.getMailSnapshot("INBOX", uid))!.mail).toMatchObject(expected);
+
+            // an update writes the stored addresses again
+            const updated = await makeAPIRequest(`/v1/mail-accounts/${mailAccountID}/mailboxes/INBOX/mails/${uid}`, {
+                method: "PUT",
+                authToken: session_token,
+                body: { subject: "Quoted display names v2" },
+                expectedBodySchema: MailsModel.Update.Response
+            });
+            uid = updated.newUid!;
+            expect((await testIMAPClient.getMailSnapshot("INBOX", uid))!.mail).toMatchObject(expected);
+
+            expect((await sendDraft(uid, { moveToSent: false })).status).toBe(200);
+            expect([...new Set(smtp.sent[0].envelope.to)]).toEqual(recipients.map(recipient => recipient.address));
+        } finally {
+            smtp.restore();
+            await deleteInboxMail(uid);
+        }
+    });
+
     test("PUT multipart adds attachments, keeps existing ones and removes the replaced version for good", async () => {
         const draft = await createDraftWithAttachments("Attachment update", [
             new File(["first body"], "first.txt", { type: "text/plain" })

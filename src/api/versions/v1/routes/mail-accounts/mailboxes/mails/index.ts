@@ -23,8 +23,12 @@ import { ConfigHandler } from "../../../../../../../utils/config";
 
 
 
-function formatEmailAddress(addr: { name?: string; address: string }): string {
-    return addr.name ? `"${addr.name}" <${addr.address}>` : addr.address;
+/**
+ * Address for nodemailer, as an object rather than a header string: nodemailer
+ * parses strings as address lists, so quotes in a display name could add recipients.
+ */
+function formatEmailAddress(addr: { name?: string; address: string }): Mail.Address {
+    return { name: addr.name ?? "", address: addr.address };
 }
 
 /** Attachment handed to `MailComposer`, held in memory only while composing. */
