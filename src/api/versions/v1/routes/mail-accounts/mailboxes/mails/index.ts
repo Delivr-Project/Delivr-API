@@ -1,5 +1,6 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { isAscii } from "node:buffer";
 import { MailsModel } from "./model";
 import { APIResponse } from "../../../../../../utils/api-res";
 import { APIResponseSpec, APIRouteSpec } from "../../../../../../utils/specHelpers";
@@ -66,6 +67,8 @@ function attachmentLimitError(): string {
     return `Attachments exceed the maximum combined size of ${maxAttachmentSize() / (1024 * 1024)} MB`;
 }
 
+const PGP_ATTACHMENTS_ERROR = "Attachments of an encrypted mail must be part of its pgpMessage";
+
 /** Total size allowed for a create or update request body, in bytes. */
 function maxMailBodySize(): number {
     return maxAttachmentSize() + MAIL_REQUEST_OVERHEAD_BYTES;
@@ -110,9 +113,14 @@ const enforceMailBodyLimit: MiddlewareHandler = async (c, next) => {
  * the header before delivery. MailComposer has no option for this, so the flag
  * is set on the compiled root node. The same goes for the priority headers,
  * which nodemailer only writes when sending through a transport.
+ *
+ * With a `pgpMessage`, that is the whole content: texts and attachments in
+ * `options` are left out.
  */
-async function buildDraftMessage(options: Mail.Options): Promise<Buffer> {
-    const root = new MailComposer(options).compile();
+async function buildDraftMessage(options: Mail.Options, pgpMessage?: string | Buffer): Promise<Buffer> {
+    const root = pgpMessage === undefined
+        ? new MailComposer(options).compile()
+        : composePgpMime(options, pgpMessage);
     root.keepBcc = true;
     if (options.priority === 'high' || options.priority === 'low') {
         for (const [key, value] of Object.entries(PRIORITY_HEADERS[options.priority])) {
@@ -120,6 +128,24 @@ async function buildDraftMessage(options: Mail.Options): Promise<Buffer> {
         }
     }
     return root.build();
+}
+
+/**
+ * PGP/MIME (RFC 3156) around a message the client encrypted. Both parts are 7-bit
+ * by definition, but nodemailer would base64-encode them if not told so. Only a
+ * binary message, which another mail client may have stored, needs that.
+ */
+function composePgpMime({ text, html, attachments, ...headers }: Mail.Options, pgpMessage: string | Buffer) {
+    const is7Bit = typeof pgpMessage === 'string' || isAscii(pgpMessage);
+    const root = new MailComposer(headers).compile();
+    root.setHeader('Content-Type', 'multipart/encrypted; protocol="application/pgp-encrypted"');
+    root.createChild('application/pgp-encrypted')
+        .setHeader('Content-Transfer-Encoding', '7bit')
+        .setContent('Version: 1\r\n');
+    root.createChild('application/octet-stream', { filename: 'encrypted.asc' })
+        .setHeader({ 'Content-Transfer-Encoding': is7Bit ? '7bit' : 'base64', 'Content-Disposition': 'inline' })
+        .setContent(is7Bit ? pgpMessage.toString().replace(/\r\n?|\n/g, '\r\n') : pgpMessage);
+    return root;
 }
 
 /**
@@ -282,7 +308,7 @@ router.post('/',
 
     APIRouteSpec.authenticated({
         summary: "Create Mail",
-        description: "Create a new mail in the current mailbox (e.g., a draft). Supports JSON bodies and multipart bodies with attachments. Multipart requests have a total size limit of DLA_MAX_ATTACHMENT_SIZE_MB + 16 MB, including mail JSON, attachments and framing; attachments separately must fit DLA_MAX_ATTACHMENT_SIZE_MB.",
+        description: "Create a new mail in the current mailbox (e.g., a draft). Supports JSON bodies and multipart bodies with attachments. Multipart requests have a total size limit of DLA_MAX_ATTACHMENT_SIZE_MB + 16 MB, including mail JSON, attachments and framing; attachments separately must fit DLA_MAX_ATTACHMENT_SIZE_MB. Content the client encrypted with OpenPGP goes into `body.pgpMessage` instead, for which only the total limit applies.",
         tags: [DOCS_TAGS.MAIL_ACCOUNTS.MAILBOXES_MAILS],
         requestBody: {
             required: true,
@@ -308,6 +334,9 @@ router.post('/',
         if (!payload.ok) return APIResponse.badRequest(c, payload.error);
 
         const { body, files } = payload;
+        if (body.body.pgpMessage !== undefined && files.length > 0) {
+            return APIResponse.badRequest(c, PGP_ATTACHMENTS_ERROR);
+        }
         if (totalFileSize(files) > maxAttachmentSize()) {
             return APIResponse.badRequest(c, attachmentLimitError());
         }
@@ -329,7 +358,7 @@ router.post('/',
                 html: body.body?.html,
                 priority: body.priority,
                 attachments
-            });
+            }, body.body.pgpMessage);
 
             await imap.connect();
             const createdUid = await imap.createMail(mailbox.path, message, MailParser.getRawFlags(body.flags || {}));
@@ -424,7 +453,7 @@ router.put('/:mailUID',
 
     APIRouteSpec.authenticated({
         summary: "Update Mail",
-        description: "Update a mail's content, attachments or flags (for drafts). Content and attachment changes replace the mail with a new one (new UID) and remove the old version; flag-only changes are applied in place. Supports JSON bodies and multipart bodies that add attachments, with the same size limits as creating a mail; `removeAttachments` drops existing attachments by id.",
+        description: "Update a mail's content, attachments or flags (for drafts). Content and attachment changes replace the mail with a new one (new UID) and remove the old version; flag-only changes are applied in place. Supports JSON bodies and multipart bodies that add attachments, with the same size limits as creating a mail; `removeAttachments` drops existing attachments by id. The encrypted message of a PGP/MIME mail is only dropped when `body.pgpMessage` replaces it or `removeAttachments` lists its parts; as long as an update brings no text or files, the mail stays PGP/MIME.",
         tags: [DOCS_TAGS.MAIL_ACCOUNTS.MAILBOXES_MAILS],
         requestBody: {
             required: true,
@@ -476,6 +505,23 @@ router.put('/:mailUID',
 
             // Handle content update (replaces the mail)
             if (hasContentUpdate) {
+                const changesAttachments = files.length > 0 || removeIds.size > 0;
+                let pgpMessage: string | Buffer | undefined = body.body?.pgpMessage;
+                if (pgpMessage !== undefined && changesAttachments) {
+                    return APIResponse.badRequest(c, PGP_ATTACHMENTS_ERROR);
+                }
+                // An update that brings nothing readable leaves a PGP/MIME mail as it is.
+                // Any other one keeps its parts like all attachments: the client may not
+                // know what they are, so they only go when it removes them.
+                if (pgpMessage === undefined && mailData.encrypted
+                    && !changesAttachments && !body.body?.text && !body.body?.html) {
+                    pgpMessage = await MailParser.getPgpMessage(source) ?? undefined;
+                }
+                // The message is the whole content, so nothing of the old version stays next to it.
+                if (pgpMessage !== undefined) {
+                    for (const attachment of mailData.attachments) removeIds.add(attachment.id);
+                }
+
                 const keptAttachmentSize = mailData.attachments
                     .filter(attachment => !removeIds.has(attachment.id))
                     .reduce((total, attachment) => total + attachment.size, 0);
@@ -517,7 +563,7 @@ router.put('/:mailUID',
                     html: body.body ? body.body.html : mailData.body?.html,
                     priority: body.priority ?? mailData.priority,
                     attachments: [...keptAttachments, ...await toComposerAttachments(files)]
-                });
+                }, pgpMessage);
 
                 // Parse the built message before it is appended: a failure here
                 // would otherwise leave the replacement in place next to the

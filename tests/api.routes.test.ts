@@ -28,6 +28,7 @@ import { ConfigHandler } from "../src/utils/config";
 import { Logger } from "../src/utils/logger";
 import { ImapFlow } from "imapflow";
 import MailComposer from "nodemailer/lib/mail-composer";
+import { BINARY_PGP_MESSAGE, PGP_MESSAGE, pgpMimeSource } from "./helpers/pgp";
 
 type SeededUser = Omit<DB.Models.User, "password_hash"> & { password: string };
 type SeededSession = Awaited<ReturnType<typeof SessionHandler.createSession>>;
@@ -4400,6 +4401,370 @@ describe("Mail Mailbox Mails Routes", async () => {
         }
     });
 
+    // ── Mails encrypted by the client ──
+
+    async function createEncryptedDraft(subject: string) {
+        const created = await makeAPIRequest(`/v1/mail-accounts/${mailAccountID}/mailboxes/INBOX/mails`, {
+            method: "POST",
+            authToken: session_token,
+            body: {
+                from: { address: "sender@example.com" },
+                to: [{ address: "receiver@example.com" }],
+                cc: [],
+                bcc: [{ address: "hidden@example.com" }],
+                subject,
+                priority: "high",
+                // any line ending is fine, it is normalized
+                body: { pgpMessage: PGP_MESSAGE.replace("\n", "\r\n").replace("\n=", "\r=") },
+                flags: { draft: true }
+            },
+            expectedBodySchema: MailsModel.Create.Response
+        });
+        return created;
+    }
+
+    /** A stored INBOX mail as the API returns it, plus its raw source. */
+    async function readInboxMail(uid: number) {
+        const mail = await makeAPIRequest(`/v1/mail-accounts/${mailAccountID}/mailboxes/INBOX/mails/${uid}`, {
+            authToken: session_token,
+            expectedBodySchema: MailsModel.GetByUID.Response
+        });
+        const snapshot = await testIMAPClient.getMailSnapshot("INBOX", uid);
+        return { mail, source: snapshot!.source.toString() };
+    }
+
+    /** Name (or type) and bytes of every attachment of an INBOX mail. */
+    async function readInboxAttachments(uid: number) {
+        const { mail } = await readInboxMail(uid);
+        const files: [name: string, content: Buffer][] = [];
+        for (const { id, filename, contentType } of mail.attachments) {
+            const response = await API.getApp().request(
+                `/v1/mail-accounts/${mailAccountID}/mailboxes/INBOX/mails/${uid}/attachments/${id}`,
+                { headers: { Authorization: `Bearer ${session_token}` } }
+            );
+            expect(response.status).toBe(200);
+            files.push([filename ?? contentType, Buffer.from(await response.arrayBuffer())]);
+        }
+        return files;
+    }
+
+    /**
+     * Store a PGP/MIME draft the way another mail client would, past the API. Its UID is
+     * looked up by subject: without UIDPLUS, `createMail` can report the one of a mail
+     * that another connection has just added.
+     */
+    async function appendPgpMimeDraft(options: NonNullable<Parameters<typeof pgpMimeSource>[0]> & { subject: string }) {
+        await testIMAPClient.createMail("INBOX", pgpMimeSource(options), ["\\Draft"]);
+        const mails = await makeAPIRequest(`/v1/mail-accounts/${mailAccountID}/mailboxes/INBOX/mails`, {
+            authToken: session_token,
+            expectedBodySchema: MailsModel.GetAll.Response
+        });
+        return mails.find(mail => mail.subject === options.subject)!.uid;
+    }
+
+    async function updatedUid(response: Response) {
+        expect(response.status).toBe(200);
+        const { data } = await response.json() as { data: MailsModel.Update.Response };
+        expect(data.newUid).toBeGreaterThan(0);
+        return data.newUid!;
+    }
+
+    // The message has to be readable in the source as it is: not base64-encoded a
+    // second time, and with the line endings mail requires.
+    const PGP_MESSAGE_IN_SOURCE = PGP_MESSAGE.replaceAll("\n", "\r\n");
+
+    test("POST stores a message encrypted by the client as PGP/MIME", async () => {
+        const created = await createEncryptedDraft("Encrypted draft");
+
+        try {
+            const { mail, source } = await readInboxMail(created.uid);
+            expect(mail).toMatchObject({
+                subject: "Encrypted draft",
+                bcc: [{ address: "hidden@example.com" }],
+                priority: "high",
+                encrypted: true
+            });
+            expect(mail.body).toEqual({});
+            expect(mail.attachments.map(({ contentType, filename }) => [contentType, filename])).toEqual([
+                ["application/pgp-encrypted", undefined],
+                ["application/octet-stream", "encrypted.asc"]
+            ]);
+            expect(created.attachments).toEqual(mail.attachments);
+            // this is how a client gets the message to decrypt it
+            expect((await inboxAttachmentText(created.uid, 1)).replaceAll("\r\n", "\n").trim()).toBe(PGP_MESSAGE.trim());
+
+            expect(source.replace(/\r\n[ \t]+/g, " ")).toMatch(/^Content-Type: multipart\/encrypted; protocol="application\/pgp-encrypted"; boundary=/m);
+            expect(source).toContain("\r\n\r\nVersion: 1\r\n");
+            expect(source).toContain(PGP_MESSAGE_IN_SOURCE);
+        } finally {
+            await deleteInboxMail(created.uid);
+        }
+    });
+
+    test("POST rejects readable content next to an encrypted message", async () => {
+        const mail = (body: object) => ({ to: [{ address: "receiver@example.com" }], cc: [], bcc: [], subject: "Rejected", body });
+
+        for (const body of [
+            { pgpMessage: PGP_MESSAGE, text: "Secret draft" },
+            { pgpMessage: PGP_MESSAGE, html: "<p>Secret draft</p>" },
+            { pgpMessage: "Secret draft" },
+            { pgpMessage: `Secret draft\n${PGP_MESSAGE}` },
+            { pgpMessage: `${PGP_MESSAGE}Secret draft` },
+            { pgpMessage: PGP_MESSAGE.replace("\n\n", "\n\nnot 7-bit: ä\n") },
+            { pgpMessage: `${PGP_MESSAGE}\u00a0` }
+        ]) {
+            await makeAPIRequest(`/v1/mail-accounts/${mailAccountID}/mailboxes/INBOX/mails`, {
+                method: "POST",
+                authToken: session_token,
+                body: mail(body)
+            }, 400);
+        }
+
+        const form = new FormData();
+        form.set("mail", JSON.stringify(mail({ pgpMessage: PGP_MESSAGE })));
+        form.append("attachments", new File(["secret file"], "secret.txt", { type: "text/plain" }));
+        const response = await API.getApp().request(
+            `/v1/mail-accounts/${mailAccountID}/mailboxes/INBOX/mails`,
+            { method: "POST", headers: { Authorization: `Bearer ${session_token}` }, body: form }
+        );
+        expect(response.status).toBe(400);
+        await expect(response.json()).resolves.toMatchObject({
+            message: "Attachments of an encrypted mail must be part of its pgpMessage"
+        });
+
+        expect(await takeFromMailbox("INBOX", "Rejected")).toBeUndefined();
+    });
+
+    test("PUT without readable content keeps the encrypted message until it is removed", async () => {
+        let { uid } = await createEncryptedDraft("Encrypted, first subject");
+        const config = ConfigHandler.getConfig()!;
+        const originalLimit = config.DLA_MAX_ATTACHMENT_SIZE_MB;
+
+        try {
+            // the message isn't an attachment, so it may be larger than they are allowed to be
+            config.DLA_MAX_ATTACHMENT_SIZE_MB = "0.00001";
+
+            for (const [subject, body] of [
+                ["Encrypted, second subject", undefined],
+                // reading a mail and sending it back changed
+                ["Encrypted, third subject", {}],
+                // the web client's editor is empty, because it can't show the message
+                ["Encrypted, fourth subject", { html: "", text: "" }]
+            ] as const) {
+                uid = await updatedUid(await putInboxMail(uid, JSON.stringify({ subject, body })));
+                const { mail, source } = await readInboxMail(uid);
+                expect(mail).toMatchObject({ subject, encrypted: true, body: {} });
+                expect(mail.attachments).toHaveLength(2);
+                expect(source).toContain("multipart/encrypted");
+                expect(source).toContain(PGP_MESSAGE_IN_SOURCE);
+            }
+
+            uid = await updatedUid(await putInboxMail(uid, JSON.stringify({ removeAttachments: [0, 1] })));
+            expect((await readInboxMail(uid)).mail).toMatchObject({ encrypted: false, attachments: [], body: {} });
+        } finally {
+            config.DLA_MAX_ATTACHMENT_SIZE_MB = originalLimit;
+            await deleteInboxMail(uid);
+        }
+    });
+
+    test("PUT with readable content keeps the encrypted message as an attachment until it is removed", async () => {
+        const withFile = new FormData();
+        withFile.set("mail", JSON.stringify({}));
+        withFile.append("attachments", new File(["Typed text"], "typed.txt", { type: "text/plain" }));
+
+        for (const update of [
+            JSON.stringify({ body: { text: "Typed text" } }),
+            JSON.stringify({ body: { html: "<p>Typed text</p>" } }),
+            withFile
+        ]) {
+            let { uid } = await createEncryptedDraft("Encrypted, then readable");
+
+            try {
+                uid = await updatedUid(await putInboxMail(uid, update));
+                const { mail } = await readInboxMail(uid);
+                const files = (await readInboxAttachments(uid))
+                    .map(([, content]) => content.toString().replaceAll("\r\n", "\n").trim());
+                expect(mail.encrypted).toBe(true);
+                expect(files.slice(0, 2)).toEqual(["Version: 1", PGP_MESSAGE.trim()]);
+                expect(mail.body.text ?? mail.body.html ?? files[2]).toContain("Typed text");
+
+                uid = await updatedUid(await putInboxMail(uid, JSON.stringify({ removeAttachments: [0, 1] })));
+                const readable = (await readInboxMail(uid)).mail;
+                expect(readable.encrypted).toBe(false);
+                expect(readable.body).toEqual(mail.body);
+                expect(readable.attachments.map(attachment => attachment.filename)).toEqual(update === withFile ? ["typed.txt"] : []);
+            } finally {
+                await deleteInboxMail(uid);
+            }
+        }
+    });
+
+    test("PUT keeps a binary PGP/MIME message, and a new one replaces it", async () => {
+        let uid = await appendPgpMimeDraft({ subject: "Binary message", message: BINARY_PGP_MESSAGE });
+
+        try {
+            uid = await updatedUid(await putInboxMail(uid, JSON.stringify({ subject: "Binary message, v2" })));
+            const { mail, source } = await readInboxMail(uid);
+            expect(mail.encrypted).toBe(true);
+            expect(source).toContain("multipart/encrypted");
+            expect((await readInboxAttachments(uid))[1]![1]).toEqual(BINARY_PGP_MESSAGE);
+
+            uid = await updatedUid(await putInboxMail(uid, JSON.stringify({ body: { text: "Typed text" } })));
+            expect((await readInboxMail(uid)).mail.body.text).toContain("Typed text");
+            expect((await readInboxAttachments(uid))[1]![1]).toEqual(BINARY_PGP_MESSAGE);
+
+            uid = await updatedUid(await putInboxMail(uid, JSON.stringify({ body: { pgpMessage: PGP_MESSAGE } })));
+            const replaced = await readInboxMail(uid);
+            expect(replaced.mail).toMatchObject({ encrypted: true, body: {} });
+            expect(replaced.mail.attachments).toHaveLength(2);
+            expect(replaced.source).toContain(PGP_MESSAGE_IN_SOURCE);
+        } finally {
+            await deleteInboxMail(uid);
+        }
+    });
+
+    test("PUT keeps text and attachments next to an encrypted message", async () => {
+        let uid = await appendPgpMimeDraft({
+            subject: "Partly encrypted",
+            contentType: "multipart/mixed",
+            firstPart: "Content-Type: text/plain\n\nReadable text",
+            lastPart: 'Content-Type: text/plain\nContent-Disposition: attachment; filename="report.txt"\n\nreport'
+        });
+
+        try {
+            const files = (await readInboxAttachments(uid)).map(([, content]) => content);
+            expect(files).toHaveLength(3);
+
+            uid = await updatedUid(await putInboxMail(uid, JSON.stringify({ subject: "Partly encrypted, v2" })));
+            const { mail } = await readInboxMail(uid);
+            expect(mail.encrypted).toBe(true);
+            expect(mail.body.text).toContain("Readable text");
+            expect((await readInboxAttachments(uid)).map(([, content]) => content)).toEqual(files);
+        } finally {
+            await deleteInboxMail(uid);
+        }
+    });
+
+    test("PUT keeps an attached .pgp file and the files after it", async () => {
+        const pgpFile = new File(["an encrypted archive"], "backup.pgp", { type: "application/pgp-encrypted" });
+
+        for (const file of [
+            new File(["meeting notes"], "notes.txt", { type: "text/plain" }),
+            new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0xff, 0xfe, 0x00])], "report.pdf", { type: "application/pdf" })
+        ]) {
+            let { uid } = await createDraftWithAttachments("Draft with a .pgp file", [pgpFile, file]);
+
+            try {
+                const files = await readInboxAttachments(uid);
+                expect(files.map(([name]) => name)).toEqual(["backup.pgp", file.name]);
+
+                for (const [update, text] of [
+                    [{ subject: "Draft with a .pgp file, v2" }, "Draft with a .pgp file body"],
+                    [{ body: { html: "<p>Typed text</p>", text: "Typed text" } }, "Typed text"]
+                ] as const) {
+                    uid = await updatedUid(await putInboxMail(uid, JSON.stringify(update)));
+                    const { mail } = await readInboxMail(uid);
+                    expect(mail.encrypted).toBe(false);
+                    expect(mail.body.text).toContain(text);
+                    expect(await readInboxAttachments(uid)).toEqual(files);
+                }
+
+                uid = await updatedUid(await putInboxMail(uid, JSON.stringify({ removeAttachments: [0] })));
+                expect(await readInboxAttachments(uid)).toEqual(files.slice(1));
+            } finally {
+                await deleteInboxMail(uid);
+            }
+        }
+    });
+
+    test("PUT switches a draft between readable and encrypted without leaving parts behind", async () => {
+        let { uid } = await createDraftWithAttachments("Encryption switch", [
+            new File(["secret file"], "secret.txt", { type: "text/plain" })
+        ]);
+
+        try {
+            const body = { pgpMessage: PGP_MESSAGE };
+            const withFile = new FormData();
+            withFile.set("mail", JSON.stringify({ body }));
+            withFile.append("attachments", new File(["secret file"], "secret.txt", { type: "text/plain" }));
+            expect((await putInboxMail(uid, withFile)).status).toBe(400);
+            expect((await putInboxMail(uid, JSON.stringify({ body, removeAttachments: [0] }))).status).toBe(400);
+
+            uid = await updatedUid(await putInboxMail(uid, JSON.stringify({ body })));
+            const encrypted = await readInboxMail(uid);
+            expect(encrypted.mail.encrypted).toBe(true);
+            expect(encrypted.source).toContain(PGP_MESSAGE_IN_SOURCE);
+            expect(encrypted.source).not.toContain("Encryption switch body");
+            expect(encrypted.source).not.toContain("secret.txt");
+
+            const form = new FormData();
+            form.set("mail", JSON.stringify({ body: { text: "Readable again" }, removeAttachments: [0, 1] }));
+            form.append("attachments", new File(["public file"], "public.txt", { type: "text/plain" }));
+            uid = await updatedUid(await putInboxMail(uid, form));
+            const readable = await readInboxMail(uid);
+            expect(readable.mail.encrypted).toBe(false);
+            expect(readable.mail.body.text).toContain("Readable again");
+            expect(readable.mail.attachments.map(attachment => attachment.filename)).toEqual(["public.txt"]);
+        } finally {
+            await deleteInboxMail(uid);
+        }
+    });
+
+    test("POST send relays an encrypted draft as it is stored", async () => {
+        const smtp = mockSMTPTransport();
+        const { uid } = await createEncryptedDraft("Encrypted and sent");
+
+        try {
+            const { source } = await readInboxMail(uid);
+            expect(source).toContain("\r\nBcc: hidden@example.com\r\n");
+
+            const response = await sendDraft(uid, { moveToSent: true });
+            expect(response.status).toBe(200);
+            expect(smtp.sent[0].envelope.to).toEqual(["receiver@example.com", "hidden@example.com"]);
+            expect((smtp.sent[0].raw as Buffer).toString()).toBe(source.replace("Bcc: hidden@example.com\r\n", ""));
+
+            expect((await takeFromMailbox("Sent", "Encrypted and sent"))?.encrypted).toBe(true);
+        } finally {
+            smtp.restore();
+        }
+    });
+
+    test("Encrypted mails are marked in the full view, the summary view and on their own", async () => {
+        const mailbox = "EncryptedView";
+        await testIMAPClient.createMailbox(mailbox);
+
+        try {
+            // 600 KB, so that a view that loads only a part of large mails does so here
+            const largeMessage = PGP_MESSAGE.replace("\n\n", `\n\n${`${"A".repeat(60)}\n`.repeat(10_000)}`);
+            await testIMAPClient.createMail(mailbox, pgpMimeSource({ subject: "Large PGP/MIME", message: largeMessage }), []);
+            await testIMAPClient.createMail(mailbox, `Subject: In the text\r\n\r\n${PGP_MESSAGE_IN_SOURCE}`, []);
+            await testIMAPClient.createMail(mailbox, "Subject: Readable\r\n\r\nHello", []);
+
+            const path = `/v1/mail-accounts/${mailAccountID}/mailboxes/${mailbox}/mails`;
+            const expected = [["Large PGP/MIME", true], ["In the text", true], ["Readable", false]];
+            let uids: number[] = [];
+
+            for (const view of ["full", "summary"]) {
+                const mails = await makeAPIRequest(`${path}?view=${view}&order=oldest`, {
+                    authToken: session_token,
+                    expectedBodySchema: MailsModel.GetAll.Response
+                });
+                expect(mails.map(mail => [mail.subject, mail.encrypted])).toEqual(expected);
+                uids = mails.map(mail => mail.uid);
+            }
+
+            for (const [i, expectedMail] of expected.entries()) {
+                const mail = await makeAPIRequest(`${path}/${uids[i]}`, {
+                    authToken: session_token,
+                    expectedBodySchema: MailsModel.GetByUID.Response
+                });
+                expect([mail.subject, mail.encrypted]).toEqual(expectedMail);
+            }
+        } finally {
+            await testIMAPClient.deleteMailbox(mailbox);
+        }
+    });
+
     test("POST /v1/mail-accounts/:mailAccountID/mailboxes/:mailboxPath/mails/:mailUID/send with invalid UID fails", async () => {
 
         await makeAPIRequest(`/v1/mail-accounts/${mailAccountID}/mailboxes/INBOX/mails/999999/send`, {
@@ -5068,6 +5433,7 @@ describe("Docs Routes", async () => {
             required: expect.arrayContaining(["to", "cc", "bcc", "body"])
         });
         expect(create["application/json"].schema.properties).toHaveProperty("subject");
+        expect(create["application/json"].schema.properties.body.properties).toHaveProperty("pgpMessage");
         expect(create["multipart/form-data"].schema).toMatchObject({ required: ["mail"] });
 
         const update = spec.paths["/mail-accounts/{mailAccountID}/mailboxes/{mailboxPath}/mails/{mailUID}"].put.requestBody.content;
